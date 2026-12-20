@@ -12,6 +12,69 @@ struct {
   struct proc proc[NPROC];
 } ptable;
 
+struct proc *ready_queue[NPROC];
+int ready_queue_size = 0;
+
+void
+enqueue(struct proc *p)
+{
+  if(ready_queue_size >= NPROC)
+    return;
+
+  int i, j;
+  for(i = 0; i < ready_queue_size; i++) {
+    if(p->priority < ready_queue[i]->priority) {
+      break;
+    }
+    else if(p->priority == ready_queue[i]->priority) {
+      if(p->pid > ready_queue[i]->pid) {
+        break;
+      }
+    }
+  }
+
+  for(j = ready_queue_size; j > i; j--) {
+    ready_queue[j] = ready_queue[j-1];
+  }
+
+  ready_queue[i] = p;
+  ready_queue_size++;
+}
+
+struct proc*
+dequeue(void)
+{
+  if(ready_queue_size <= 0)
+    return 0;
+
+  struct proc *p = ready_queue[0];
+  for(int i = 0; i < ready_queue_size - 1; i++) {
+    ready_queue[i] = ready_queue[i + 1];
+  }
+  ready_queue_size--;
+  
+  return p;
+}
+
+void
+remove_from_ready_queue(struct proc *p)
+{
+  int idx = -1;
+  for(int i = 0; i < ready_queue_size; i++) {
+    if(ready_queue[i] == p) {
+      idx = i;
+      break;
+    }
+  }
+
+  if(idx != -1) {
+    for(int i = idx; i < ready_queue_size - 1; i++) {
+      ready_queue[i] = ready_queue[i + 1];
+    }
+    ready_queue_size--;
+  }
+}
+
 static struct proc *initproc;
 
 int nextpid = 1;
@@ -88,7 +151,16 @@ allocproc(void)
 found:
   p->state = EMBRYO;
   p->pid = nextpid++;
-
+  if(myproc() == 0) {
+	  p->priority = 20;
+  } else {
+	  int parent_prio = myproc()->priority;	
+	  if(parent_prio >= 15) {
+             p->priority = parent_prio / 2;
+          } else {
+             p->priority = parent_prio + 1;
+          }
+  }
   release(&ptable.lock);
 
   // Allocate kernel stack.
@@ -142,7 +214,7 @@ userinit(void)
   safestrcpy(p->name, "initcode", sizeof(p->name));
   p->cwd = namei("/");
 
-  p->priority = 5;
+  p->priority = 20;
 
   // this assignment to p->state lets other cores
   // run this process. the acquire forces the above
@@ -151,7 +223,7 @@ userinit(void)
   acquire(&ptable.lock);
 
   p->state = RUNNABLE;
-
+  enqueue(p);
   release(&ptable.lock);
 }
 
@@ -217,9 +289,12 @@ fork(void)
   acquire(&ptable.lock);
 
   np->state = RUNNABLE;
-
+  enqueue(np);
+  int higher_prio = (np->priority < curproc->priority);
   release(&ptable.lock);
-
+  if(higher_prio){
+    yield();
+  }
   return pid;
 }
 
@@ -265,6 +340,7 @@ exit(void)
 
   // Jump into the scheduler, never to return.
   curproc->state = ZOMBIE;
+  remove_from_ready_queue(p);
   sched();
   panic("zombie exit");
 }
@@ -334,9 +410,13 @@ scheduler(void)
 
     // Loop over process table looking for process to run.
     acquire(&ptable.lock);
-    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
-      if(p->state != RUNNABLE)
-        continue;
+    p = dequeue();
+    if(p == 0) {
+      release(&ptable.lock);
+      continue; 
+    }
+    if(p->state != RUNNABLE)
+      	panic("no runnable process");
 
       // Switch to chosen process.  It is the process's job
       // to release ptable.lock and then reacquire it
@@ -344,18 +424,19 @@ scheduler(void)
       c->proc = p;
       switchuvm(p);
       p->state = RUNNING;
-
+      
       swtch(&(c->scheduler), p->context);
       switchkvm();
 
       // Process is done running for now.
       // It should have changed its p->state before coming back.
       c->proc = 0;
+      release(&ptable.lock);
+
     }
-    release(&ptable.lock);
 
   }
-}
+
 
 // Enter scheduler.  Must hold only ptable.lock
 // and have changed proc->state. Saves and restores
@@ -389,6 +470,7 @@ yield(void)
 {
   acquire(&ptable.lock);  //DOC: yieldlock
   myproc()->state = RUNNABLE;
+  enqueue(myproc());
   sched();
   release(&ptable.lock);
 }
@@ -440,7 +522,7 @@ sleep(void *chan, struct spinlock *lk)
   // Go to sleep.
   p->chan = chan;
   p->state = SLEEPING;
-
+  remove_from_ready_queue(p);
   sched();
 
   // Tidy up.
@@ -463,7 +545,8 @@ wakeup1(void *chan)
 
   for(p = ptable.proc; p < &ptable.proc[NPROC]; p++)
     if(p->state == SLEEPING && p->chan == chan)
-      p->state = RUNNABLE;
+      {p->state = RUNNABLE;
+      enqueue(p);}
 }
 
 // Wake up all processes sleeping on chan.
