@@ -149,7 +149,7 @@ userinit(void)
   acquire(&ptable.lock);
 
   p->state = RUNNABLE;
-
+  p->priority = 5;
   release(&ptable.lock);
 }
 
@@ -202,7 +202,7 @@ fork(void)
 
   // Clear %eax so that fork returns 0 in the child.
   np->tf->eax = 0;
-
+  np->priority = curproc->priority;
   for(i = 0; i < NOFILE; i++)
     if(curproc->ofile[i])
       np->ofile[i] = filedup(curproc->ofile[i]);
@@ -541,11 +541,13 @@ setnice(int pid, int nice)
 
     struct proc *p;
     acquire(&ptable.lock);
-
-    /* ******************** */
-    /* * WRITE YOUR CODE    */
-    /* ******************** */
-
+    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+     if(p->pid == pid && p->state != UNUSED){
+      p->priority = nice;
+      release(&ptable.lock);
+      return 0;
+     }
+    }
     release(&ptable.lock);
     return -1;
 }
@@ -555,11 +557,13 @@ getnice(int pid)
 {
     struct proc *p;
     acquire(&ptable.lock);
-    
-    /* ******************** */
-    /* * WRITE YOUR CODE    */
-    /* ******************** */
-
+    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+     if(p->pid == pid && p->state != UNUSED){
+      int nice = p->priority;
+      release(&ptable.lock);
+      return nice;
+     }
+    }
     release(&ptable.lock);
     return -1;
 }
@@ -568,13 +572,32 @@ void
 ps(void)
 {
     struct proc *p;
+    static char *states[] = {
+      [UNUSED]   "UNUSED",
+      [EMBRYO]   "EMBRYO",
+      [SLEEPING] "SLEEPING",
+      [RUNNABLE] "RUNNABLE",
+      [RUNNING]  "RUNNING",
+      [ZOMBIE]   "ZOMBIE"
+    };
     acquire(&ptable.lock);
     cprintf("name\tpid\tppid\tmem\tprio\tstate\n");
+    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
+       
+        if(p->state == UNUSED)
+            continue;
 
-    /* ******************** */
-    /* * WRITE YOUR CODE    */
-    /* ******************** */
+        
+        int ppid = (p->parent) ? p->parent->pid : -1;
 
+        
+        char *state_str = (p->state >= 0 && p->state < NELEM(states) && states[p->state]) 
+                          ? states[p->state] : "???";
+
+       
+        cprintf("%s\t%d\t%d\t%d\t%d\t%s\n", 
+                p->name, p->pid, ppid, p->sz, p->priority, state_str);
+    }
     release(&ptable.lock);
     return;
 }
